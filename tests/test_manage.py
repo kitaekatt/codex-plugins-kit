@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -50,6 +51,42 @@ class ManageTests(unittest.TestCase):
             ["setup", "--plugin", "llm-scripting-kit", "--skip-codex-install"]
         )
         self.assertTrue(args.skip_codex_install)
+
+    def test_doctor_rejects_missing_selected_task_entrypoint(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / "runtime.json").write_text(
+                json.dumps({"packages": [], "plugins": ["awesome-kit"], "pluginsKit": str(runtime)}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(manage, "RUNTIME_ROOT", runtime), mock.patch("sys.stdout", io.StringIO()):
+                with self.assertRaises(manage.SetupError):
+                    manage.doctor(mock.Mock())
+
+    def test_doctor_checks_selected_task_cli_and_instructions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            script = runtime / "plugins/task-kit/skills/task/scripts/task.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("# canonical\n", encoding="utf-8")
+            (runtime / "runtime.json").write_text(
+                json.dumps({"packages": [], "plugins": ["awesome-kit"], "pluginsKit": str(runtime)}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(manage, "RUNTIME_ROOT", runtime), mock.patch("sys.stdout", io.StringIO()):
+                with self.assertRaises(manage.SetupError):
+                    manage.doctor(mock.Mock())
+                (script.parent.parent / "SKILL.md").write_text("# Task\n", encoding="utf-8")
+                manage.doctor(mock.Mock())
+
+    def test_doctor_ignores_unselected_task_adapter(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / "runtime.json").write_text(
+                json.dumps({"packages": [], "plugins": ["llm-scripting-kit"]}), encoding="utf-8"
+            )
+            with mock.patch.object(manage, "RUNTIME_ROOT", runtime):
+                manage.doctor(mock.Mock())
 
 
 if __name__ == "__main__":

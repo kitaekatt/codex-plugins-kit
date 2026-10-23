@@ -12,29 +12,43 @@ import sys
 
 RUNTIME_ROOT = Path.home() / ".codex" / ".local-data" / "codex-plugins-kit"
 RUNTIME_RECORD = RUNTIME_ROOT / "runtime.json"
-UPSTREAM_TASK = Path("plugins/awesome-kit/skills/task/scripts/task.py")
+UPSTREAM_TASKS = (
+    Path("plugins/task-kit/skills/task/scripts/task.py"),
+    Path("plugins/awesome-kit/skills/task/scripts/task.py"),
+)
 
 
 class AdapterError(RuntimeError):
     pass
 
 
-def upstream_task() -> Path:
+def upstream_task(runtime_record: Path | None = None) -> Path:
+    record = runtime_record if runtime_record is not None else RUNTIME_RECORD
     try:
-        state = json.loads(RUNTIME_RECORD.read_text(encoding="utf-8"))
+        state = json.loads(record.read_text(encoding="utf-8"))
         source = Path(state["pluginsKit"]).expanduser()
     except (OSError, KeyError, json.JSONDecodeError) as exc:
         raise AdapterError(
-            f"shared runtime record is missing or invalid ({RUNTIME_RECORD}); "
+            f"shared runtime record is missing or invalid ({record}); "
             "run codex-plugins-kit's setup script"
         ) from exc
-    script = source / UPSTREAM_TASK
-    if not script.is_file():
-        raise AdapterError(
-            f"canonical task CLI is missing at {script}; update the editable "
-            "plugins-kit checkout or rerun setup"
-        )
-    return script
+    for relative in UPSTREAM_TASKS:
+        script = source / relative
+        if script.is_file():
+            return script
+    expected = ", ".join(str(source / relative) for relative in UPSTREAM_TASKS)
+    raise AdapterError(
+        f"canonical task CLI is missing at the supported paths ({expected}); "
+        "update the editable plugins-kit checkout or rerun setup"
+    )
+
+
+def source_info(runtime_record: Path | None = None) -> dict[str, str]:
+    script = upstream_task(runtime_record)
+    skill = script.parent.parent / "SKILL.md"
+    if not skill.is_file():
+        raise AdapterError(f"canonical task instructions are missing at {skill}")
+    return {"script": str(script), "skill": str(skill)}
 
 
 def codex_work_output(text: str) -> str:
@@ -51,19 +65,29 @@ def codex_work_output(text: str) -> str:
                 "== then: delegate the work per orchestrate using Codex "
                 "background agents; do not implement inline in the main context =="
             )
+        elif line.startswith("== then: start the work now, dispatched per orchestrate"):
+            rendered.append(line.replace(
+                "dispatched per orchestrate",
+                "delegated per orchestrate using Codex background agents",
+                1,
+            ))
         else:
             rendered.append(line)
     return "\n".join(rendered) + ("\n" if text.endswith("\n") else "")
 
 
 def run(argv: list[str]) -> int:
+    if argv == ["--source-info"]:
+        print(json.dumps(source_info()))
+        return 0
     script = upstream_task()
     env = os.environ.copy()
-    # The upstream script's Claude bootstrap guard should not redirect this
-    # process into a Claude plugin venv. Dependencies already live in the
-    # shared Codex runtime that invoked this adapter.
-    # A genuine caller redirect delegates interpreter selection to upstream.
-    if not env.get("CLAUDE_BOOTSTRAP_DATA_ROOT"):
+    # Pinned pre-extraction revisions use this legacy guard opt-out with the
+    # shared Codex runtime. Task-kit owns interpreter selection after extraction;
+    # its guard uses this variable only for re-exec provenance.
+    legacy_parts = UPSTREAM_TASKS[-1].parts
+    legacy = script.parts[-len(legacy_parts):] == legacy_parts
+    if legacy and not env.get("CLAUDE_BOOTSTRAP_DATA_ROOT"):
         env["_BOOTSTRAP_GUARD_VENV_REEXEC"] = "1"
     command = [sys.executable, str(script), *argv]
     if argv and argv[0] == "work":

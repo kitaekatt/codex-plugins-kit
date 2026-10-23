@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -180,6 +181,15 @@ def doctor(_: argparse.Namespace) -> None:
         healthy, detail = inspect_import(module)
         print(f"{'ok' if healthy else 'FAIL'}: {package}: {detail}")
         failures += not healthy
+    if "awesome-kit" in state.get("plugins", []):
+        adapter = runpy.run_path(str(REPO_ROOT / "plugins" / "awesome-kit" / "scripts" / "task.py"))
+        try:
+            source = adapter["source_info"](state_file)
+        except adapter["AdapterError"] as exc:
+            print(f"FAIL: awesome-kit task: {exc}")
+            failures += 1
+        else:
+            print(f"ok: awesome-kit task: {source['script']} (instructions: {source['skill']})")
     if failures:
         raise SetupError(f"Doctor found {failures} problem(s); run setup to repair the runtime.")
 

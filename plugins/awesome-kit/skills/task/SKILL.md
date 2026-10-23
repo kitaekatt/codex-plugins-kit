@@ -1,6 +1,6 @@
 ---
 name: task
-description: Manage file-backed project tasks using the canonical Awesome Kit task system. Use when creating, listing, working, updating, closing, reopening, archiving, deleting, moving, validating, showing, or summarizing task folders and task_list references. Do not use for Codex's native plan or task tracking.
+description: Use when managing file-backed task folders and task_list refs through the canonical task CLI. Do NOT use for Codex native plan or task tracking.
 ---
 
 # Task
@@ -9,19 +9,15 @@ This is a thin Codex adapter over the canonical task system in the editable `plu
 
 ## Before operating
 
-Read the complete canonical task instructions at:
+Run this plugin's `scripts/task.py --source-info` with the shared runtime's Python listed below. Read the complete file returned in the JSON `skill` field before operating.
 
-`<pluginsKit>/plugins/awesome-kit/skills/task/SKILL.md`
-
-Resolve `<pluginsKit>` from the `pluginsKit` field in:
-
-`~/.codex/.local-data/codex-plugins-kit/runtime.json`
+The resolver reads `pluginsKit` from `~/.codex/.local-data/codex-plugins-kit/runtime.json`. It selects task-kit's layout, or the legacy Awesome Kit layout for pinned upstream revisions.
 
 Read any canonical reference that those instructions require for the requested verb, especially `references/handoff-template.md` for `init`, substantive `update`, or hand-off packaging. Those upstream files are the authoritative operating contract.
 
 ## Invoke the adapter
 
-Run from the project root. Use the shared runtime's Python and this plugin's `scripts/task.py` launcher:
+Run from the project root. Use the shared runtime's Python and this plugin's `scripts/task.py` launcher. The current upstream CLI selects its own provisioned interpreter when needed.
 
 - macOS/Linux Python: `~/.codex/.local-data/codex-plugins-kit/.venv/bin/python`
 - Windows Python: `%USERPROFILE%\.codex\.local-data\codex-plugins-kit\.venv\Scripts\python.exe`
@@ -33,7 +29,7 @@ Pass the canonical verb and arguments unchanged:
 python task.py <verb> [args]
 ```
 
-All 13 canonical verbs are available: `init`, `list`, `show`, `status`, `validate`, `work`, `update`, `items`, `close`, `reopen`, `archive`, `delete`, and `move`. Exit codes, stdout/stderr, task discovery, Git behavior, and file formats are the upstream CLI's contract.
+Use the verbs and arguments defined by the resolved canonical instructions. Exit codes, stdout/stderr, task discovery, Git behavior, and file formats are the upstream CLI's contract.
 
 ## Codex work behavior
 
@@ -43,4 +39,4 @@ Use every emitted `$skill-name` in order. Then obey the final dispatch directive
 
 For `status`, the CLI emits substrate rather than prose. Delegate a concise background-agent summary from that substrate as required by the canonical skill.
 
-When `update` packages a hand-off, keep the canonical two-line baton and `CLAUDE.md` interoperability contract exactly as documented upstream.
+For a user-requested hand-off, keep the canonical two-line baton and `CLAUDE.md` interoperability contract exactly as documented upstream.

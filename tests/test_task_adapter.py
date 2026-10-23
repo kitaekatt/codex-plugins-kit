@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,24 @@ class TaskAdapterTests(unittest.TestCase):
             self.assertEqual(adapter.run(["validate"]), 0)
         env = run.call_args.kwargs["env"]
         self.assertNotIn("CLAUDE_BOOTSTRAP_DATA_ROOT", env)
-        self.assertEqual(env["_BOOTSTRAP_GUARD_VENV_REEXEC"], "1")
+        self.assertNotIn("_BOOTSTRAP_GUARD_VENV_REEXEC", env)
+
+    def test_pinned_legacy_layout_keeps_its_runtime_opt_out(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+            adapter, "upstream_task", return_value=Path("source/plugins/awesome-kit/skills/task/scripts/task.py")
+        ), mock.patch.object(adapter.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(adapter.run(["validate"]), 0)
+        self.assertEqual(run.call_args.kwargs["env"]["_BOOTSTRAP_GUARD_VENV_REEXEC"], "1")
+
+    def test_current_task_layout_leaves_interpreter_selection_upstream(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+            adapter, "upstream_task", return_value=Path("source/plugins/task-kit/skills/task/scripts/task.py")
+        ), mock.patch.object(adapter.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(adapter.run(["answers", "protocols", "--format", "json"]), 0)
+        self.assertNotIn("_BOOTSTRAP_GUARD_VENV_REEXEC", run.call_args.kwargs["env"])
+        self.assertEqual(run.call_args.args[0][2:], ["answers", "protocols", "--format", "json"])
 
     def test_runtime_environment_preserves_real_redirect(self) -> None:
         with mock.patch.dict(os.environ, {"CLAUDE_BOOTSTRAP_DATA_ROOT": "real-dev"}, clear=True), mock.patch.object(
@@ -102,13 +120,77 @@ class TaskAdapterTests(unittest.TestCase):
     def test_resolves_canonical_cli_from_runtime_record(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            script = root / adapter.UPSTREAM_TASK
+            script = root / "plugins/task-kit/skills/task/scripts/task.py"
             script.parent.mkdir(parents=True)
             script.write_text("# canonical\n", encoding="utf-8")
+            (script.parent.parent / "SKILL.md").write_text("# Task\n", encoding="utf-8")
             record = root / "runtime.json"
             record.write_text(json.dumps({"pluginsKit": str(root)}), encoding="utf-8")
             with mock.patch.object(adapter, "RUNTIME_RECORD", record):
                 self.assertEqual(adapter.upstream_task(), script)
+
+    def test_current_task_layout_precedes_pinned_legacy_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = [
+                root / "plugins/task-kit/skills/task/scripts/task.py",
+                root / "plugins/awesome-kit/skills/task/scripts/task.py",
+            ]
+            for script in scripts:
+                script.parent.mkdir(parents=True)
+                script.write_text("# canonical\n", encoding="utf-8")
+                (script.parent.parent / "SKILL.md").write_text("# Task\n", encoding="utf-8")
+            record = root / "runtime.json"
+            record.write_text(json.dumps({"pluginsKit": str(root)}), encoding="utf-8")
+            with mock.patch.object(adapter, "RUNTIME_RECORD", record):
+                self.assertEqual(adapter.upstream_task(), scripts[0])
+
+    def test_pinned_legacy_task_layout_remains_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "plugins/awesome-kit/skills/task/scripts/task.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("# legacy canonical\n", encoding="utf-8")
+            skill = script.parent.parent / "SKILL.md"
+            skill.write_text("# Task\n", encoding="utf-8")
+            record = root / "runtime.json"
+            record.write_text(json.dumps({"pluginsKit": str(root)}), encoding="utf-8")
+            self.assertEqual(adapter.source_info(record), {"script": str(script), "skill": str(skill)})
+
+    def test_source_info_reports_canonical_instructions_without_running_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "plugins/task-kit/skills/task/scripts/task.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("raise SystemExit('must not run')\n", encoding="utf-8")
+            skill = script.parent.parent / "SKILL.md"
+            skill.write_text("# Task\n", encoding="utf-8")
+            record = root / "runtime.json"
+            record.write_text(json.dumps({"pluginsKit": str(root)}), encoding="utf-8")
+            output = io.StringIO()
+            with mock.patch.object(adapter, "RUNTIME_RECORD", record), mock.patch("sys.stdout", output):
+                self.assertEqual(adapter.run(["--source-info"]), 0)
+            self.assertEqual(json.loads(output.getvalue()), {"script": str(script), "skill": str(skill)})
+
+    def test_missing_canonical_instructions_are_a_runtime_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "plugins/task-kit/skills/task/scripts/task.py"
+            script.parent.mkdir(parents=True)
+            script.write_text("# canonical\n", encoding="utf-8")
+            record = root / "runtime.json"
+            record.write_text(json.dumps({"pluginsKit": str(root)}), encoding="utf-8")
+            with self.assertRaisesRegex(adapter.AdapterError, "SKILL.md"):
+                adapter.source_info(record)
+
+    def test_missing_canonical_cli_names_both_supported_layouts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            record = root / "runtime.json"
+            record.write_text(json.dumps({"pluginsKit": str(root)}), encoding="utf-8")
+            with mock.patch.object(adapter, "RUNTIME_RECORD", record):
+                with self.assertRaisesRegex(adapter.AdapterError, "task-kit.*awesome-kit"):
+                    adapter.upstream_task()
 
     def test_missing_runtime_has_actionable_error(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -132,15 +214,21 @@ class TaskAdapterTests(unittest.TestCase):
         self.assertIn("Codex background agents", rendered)
         self.assertIn("agent_hint: general-purpose", rendered)
 
-    def test_skill_is_thin_and_names_all_verbs(self):
+    def test_current_work_directive_keeps_the_upstream_stopping_rule(self) -> None:
+        original = (
+            "== then: start the work now, dispatched per orchestrate -- do not implement inline "
+            "in the main context; end the turn for the user when the task is blocked or its "
+            "CLAUDE.md claims the decision ==\n"
+        )
+        rendered = adapter.codex_work_output(original)
+        self.assertIn("Codex background agents", rendered)
+        self.assertIn("end the turn for the user when the task is blocked", rendered)
+
+    def test_skill_resolves_the_canonical_contract(self) -> None:
         text = (ROOT / "plugins" / "awesome-kit" / "skills" / "task" / "SKILL.md").read_text(
             encoding="utf-8"
         )
-        for verb in (
-            "init", "list", "show", "status", "validate", "work", "update",
-            "items", "close", "reopen", "archive", "delete", "move",
-        ):
-            self.assertIn(f"`{verb}`", text)
+        self.assertIn("--source-info", text)
         self.assertIn("CLAUDE.md", text)
         self.assertIn("runtime.json", text)
         self.assertNotIn("task_system", text)
